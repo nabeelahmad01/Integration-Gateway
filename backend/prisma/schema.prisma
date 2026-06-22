@@ -1,0 +1,94 @@
+// Prisma schema for the Integration Gateway
+// Supports PostgreSQL with full relational model
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Partner {
+  id          String   @id @default(uuid())
+  name        String
+  apiKeyHash  String   @unique  // bcrypt hash of the API key — never store plaintext
+  callbackUrl String
+  secretKey   String            // used to sign webhook payloads (HMAC-SHA256)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  jobs Job[]
+
+  @@map("partners")
+}
+
+model Job {
+  id             String   @id @default(uuid())
+  partnerId      String
+  idempotencyKey String
+  status         String   @default("pending") // pending | processing | completed | failed
+  metadata       Json     // structured metadata from the partner
+  reportPath     String?  // path to the generated PDF report (encrypted)
+  reportIv       String?  // IV for report decryption
+  errorMessage   String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  partner     Partner             @relation(fields: [partnerId], references: [id])
+  attachments Attachment[]
+  webhooks    WebhookDelivery[]
+
+  @@unique([partnerId, idempotencyKey]) // prevents duplicate job submissions
+  @@index([partnerId])
+  @@index([status])
+  @@map("jobs")
+}
+
+model Attachment {
+  id            String   @id @default(uuid())
+  jobId         String
+  originalName  String
+  mimeType      String
+  sizeBytes     Int
+  encryptedPath String   // file stored encrypted on disk
+  iv            String   // initialization vector for AES-256-GCM decryption
+  createdAt     DateTime @default(now())
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+  @@map("attachments")
+}
+
+model WebhookDelivery {
+  id           String    @id @default(uuid())
+  jobId        String
+  attempt      Int       @default(1)
+  status       String    @default("pending") // pending | success | failed | dead_letter
+  statusCode   Int?
+  errorMessage String?
+  nextRetryAt  DateTime?
+  createdAt    DateTime  @default(now())
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+  @@index([status])
+  @@map("webhook_deliveries")
+}
+
+model IdempotencyRecord {
+  id             String   @id @default(uuid())
+  partnerId      String
+  idempotencyKey String
+  responseStatus Int
+  responseBody   String   // cached JSON response
+  createdAt      DateTime @default(now())
+  expiresAt      DateTime // records expire after 24 hours
+
+  @@unique([partnerId, idempotencyKey])
+  @@index([expiresAt])
+  @@map("idempotency_records")
+}
